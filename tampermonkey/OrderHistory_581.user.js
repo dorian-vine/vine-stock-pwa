@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         Amazon OrderHistory Sync – V5.8.1 SAFE CONSERVATIVE
 // @namespace    amazon-orderhistory-sync
-// @version      5.8.1
+// @version      5.8.2
 // @description  Mode conservateur : cache local, Fill uniquement sur clic explicite, contrôles stricts, aucune soumission/navigation automatique, aucune tentative de camouflage.
 // @match        https://www.amazon.fr/review/create-review*
 // @match        https://www.amazon.fr/*/review/create-review*
@@ -66,7 +66,7 @@
   const clean=s=>String(s||'').replace(/\s+/g,' ').trim();
   const fold=s=>clean(s).normalize('NFD').replace(/[\u0300-\u036f]/g,'').toLowerCase();
   function dateOf(s){
-    const t=fold(s);
+    const t=fold(s).replace(/\b(\d{1,2}\/\d{1,2}\/)(\d{2})\b/g,(_,d,y)=>d+'20'+y);
     const isoDate=t.match(/\b(20\d\d-\d\d-\d\d)\b/);
     if(isoDate&&Number.isFinite(Date.parse(isoDate[1]))&&iso(Date.parse(isoDate[1]))===isoDate[1])return isoDate[1];
     const m=t.match(/\b(\d{1,2})(?:er)?[ .\/-]+([a-z]+|\d{1,2})[ .\/-]+(20\d\d)\b/);
@@ -90,32 +90,92 @@
   const pct=v=>v==null?'—':v.toLocaleString('fr-FR',{maximumFractionDigits:2})+' %';
   const stamp=t=>new Date(t).toLocaleString('fr-FR',{timeZone:'Europe/Paris',dateStyle:'short',timeStyle:'short'});
   let task=null,notice='',expanded=onVine,collapsed=false;
-  function autoOrder(asin){
-    const a=savedAccount();if(!a)return '';
-    const matches=(read57(a).rows||[]).filter(x=>x.asin===asin);
-    return matches.length===1?matches[0].id:'';
-  }
   function parseRate(doc){
     const matches=new Set();
-    for(const node of doc.querySelectorAll('p,span,div,li')){
+    for(const node of doc.querySelectorAll('p,span,div,li,td,dd,strong,h2,h3,progress,[aria-valuenow],[id*="review"]')){
+      if(node.closest?.('script,style,template,#oh-version-561,[hidden]'))continue;
       const s=fold(node.textContent);
-      if(s.length>260)continue;
-      const m=s.match(/vous avez (?:evalue|commente|examine)\s*(\d{1,3}(?:[.,]\d+)?)\s*%\s*de vos (?:articles|produits|commandes)/);
-      if(m&&Number(m[1].replace(',','.'))<=100)matches.add(Number(m[1].replace(',','.')));
+      if(s.length>280||/au moins|minimum|maximum|seuil|devez|atteignez|doit|requis|necessaire|maintenez|plus de|moins de|exige|obtenir|continuez|pour rester|pour devenir|pour passer|must|need to|should|example|devez|objectif|maintenir|conserver|atteindre|exemple|at least|maintain|precedent|qualite|pertinence|inclu.*photo/.test(s))continue;
+      const tag=fold([node.id,node.className,node.getAttribute?.('aria-label')].join(' '));
+      const metric=/(review|avis|comment|evalua).{0,35}(percent|ratio|taux|pourcentage)|(percent|ratio|taux|pourcentage).{0,35}(review|avis|comment|evalua)/.test(tag)&&!/quality|photo|media|helpful|goal|target/.test(tag);
+      const values=[...s.matchAll(/(\d+(?:[.,]\d+)?)\s*%/g)];
+      if(values.length>1)continue;
+      const raw=values[0]?.[1]??(metric&&(!node.getAttribute?.('aria-valuemax')||node.getAttribute('aria-valuemax')==='100')?node.getAttribute?.('aria-valuenow'):null);
+      if(raw==null||!/^\d{1,3}([.,]\d+)?$/.test(raw))continue;
+      const v=Number(raw.replace(',','.'));
+      const label=/(?:ratio|taux|pourcentage).{0,55}(?:avis|commentaire|evalu|review)|(?:avis|commentaire|review).{0,14}(?:command|order)|(?:vous avez|vous avez redige|you.ve|you have).{0,45}(?:evalu|comment|examin|review|avis)|(?:article|produit|commande|item|order).{0,40}(?:evalu|comment|examin|review|avis)|(?:avis|commentaire|review).{0,45}(?:article|produit|commande|item|order)/;
+      if(v<=100&&(metric||label.test(s)))matches.add(v);
     }
     return matches.size===1?[...matches][0]:null;
+  }
+  const scope=()=>JSON.stringify([savedAccount()?.id,getAsin(),location.href]);
+  let resolvedFor='', choices=null;
+  function identity(row){
+    const links=Array.from(row.querySelectorAll('a[href]'),a=>a.getAttribute('href')).join(' ');
+    const text=clean(row.textContent);
+    const products=new Set(Array.from(links.matchAll(/(?:\/dp\/|\/gp\/(?:product|aw\/d)\/|[?&]asin=)([a-z0-9]{10})\b/ig),m=>m[1].toUpperCase()));
+    for(const el of [row,...row.querySelectorAll('[data-asin]')]){
+      const x=el.getAttribute?.('data-asin');if(x)products.add(x.toUpperCase());
+    }
+    if(!products.size)for(const x of text.match(/\bB0[A-Z0-9]{8}\b/g)||[])products.add(x);
+    const ids=new Set((links+' '+text+' '+(row.getAttribute?.('data-order-id')||'')).match(/\b\d{3}-\d{7}-\d{7}\b/g)||[]);
+    const date=dateOf(row.querySelector('[class*="--date"],[class*="order-date"]')?.textContent)||dateOf(text);
+    return {asin:products.size===1?[...products][0]:'',id:ids.size===1?[...ids][0]:'',date};
+  }
+  if(onVine&&location.pathname.includes('/vine/vine-reviews'))document.addEventListener('click',e=>{
+    const a=savedAccount();if(!a)return;
+    for(let n=e.target.closest?.('a,button,input,[role=button],.a-button');n&&n!==document.body;n=n.parentElement){
+      const x=identity(n);
+      if(x.asin&&x.date&&n.querySelectorAll('tr,.vvp-reviews-table--row').length<2){
+        GM_setValue('oh_click_'+a.id,{...x,at:Date.now()});break;
+      }
+      if(n.matches('tr,.vvp-reviews-table--row'))break;
+    }
+  },true);
+  async function findOrder(a,asin,token,limit){
+    const click=GM_getValue('oh_click_'+a.id,{});
+    const hint=click.asin===asin&&Date.now()-click.at<300000?click:null;
+    const job={id:a.id,lookup:true,token};
+    let url=new URL('/vine/orders',location.origin);
+    const seen=new Set(),found=new Map();
+    const originScope=scope();
+    for(let page=0;page<limit;page++){
+      if(seen.has(url.href)||!url.pathname.endsWith('/vine/orders'))break;
+      seen.add(url.href);
+      const doc=await loadPage(url.href,job);
+      const rows=readRows(doc);
+      if(!rows.length)break;
+      for(const x of rows){
+        if(x.asin!==asin||!orderPattern.test(x.id)||!x.date)continue;
+        if(hint&&(hint.date!==x.date||hint.id&&hint.id!==x.id))continue;
+        found.set(x.id,x.date);
+      }
+      const next=doc.querySelector('li.a-last:not(.a-disabled) a[href],a[rel="next"],a[aria-label="Page suivante"]');
+      if(!next||(hint&&rows.every(x=>x.date&&x.date<hint.date))){
+        if(found.size===1&&!(!next&&doc.querySelector('.a-pagination li.a-last:not(.a-disabled)')))return found.keys().next().value;
+        break;
+      }
+      if(found.size>1)break;
+      url=new URL(next.getAttribute('href'),url);
+    }
+    if(found.size&&token===serial&&scope()===originScope)choices={key:originScope,found};
+    return '';
   }
   function readRows(doc){
     const list=[];
     const selectors='tr.vvp-orders-table--row,tr.vvp-reviews-table--row,.vvp-orders-table--row,.vvp-reviews-table--row,#vvp-orders-table tbody tr,#vvp-reviews-table tbody tr,table.a-normal tbody tr';
     const specific=doc.querySelectorAll(selectors.split(',table.a-normal')[0]);
-    for(const row of specific.length?specific:doc.querySelectorAll('table.a-normal tbody tr')){
-      if(row.querySelector('th')||!row.querySelector('td,[class*="--date"],[class*="--text"]'))continue;
-      const text=clean(row.textContent);
-      const links=Array.from(row.querySelectorAll('a[href]'),a=>a.getAttribute('href')).join(' ');
-      const asin=(links.match(/(?:\/dp\/|\/gp\/product\/|[?&]asin=)([a-z0-9]{10})\b/i)?.[1]||row.getAttribute('data-asin')||row.querySelector('[data-asin]')?.getAttribute('data-asin')||text.match(/\bB0[A-Z0-9]{8}\b/)?.[0]||'').toUpperCase();
-      const id=(links+' '+text).match(/\b\d{3}-\d{7}-\d{7}\b/)?.[0]||'';
-      const date=dateOf(row.querySelector('[class*="--date"],[class*="order-date"]')?.textContent||text);
+    const rows=new Set(specific.length?specific:doc.querySelectorAll('table.a-normal tbody tr'));
+    if(!specific.length)for(const link of doc.querySelectorAll('a[href*="orderID="],a[href*="orderId="],[data-order-id]')){
+      if(!link.parentElement||link.closest?.("table.a-normal tbody tr"))continue;
+      for(let n=link.parentElement;n&&n!==doc.body;n=n.parentElement){
+        const x=identity(n);
+        if(x.asin&&x.id&&x.date){rows.add(n);break;}
+      }
+    }
+    for(const row of rows){
+      if(row.querySelector('th')&&!row.querySelector('td'))continue;
+      const {asin,id,date}=identity(row);
       const status=Array.from(row.querySelectorAll('td,[class*="--status"],td .a-badge-text,td .a-color-success'),el=>fold(el.textContent));
       const ok=status.some(t=>/^(?:(?:statut|avis)\s*:?\s*)?(?:approuve[es]*|approved|publie[es]*|published)$/.test(t))&&!status.some(t=>/refuse|rejete|en attente|non approuve|pending|rejected/.test(t));
       if(asin&&!/^[A-Z0-9]{10}$/.test(asin))throw Error('ASIN illisible.');
@@ -139,7 +199,7 @@
     return [...ids.values()];
   }
   function checkJob(job){
-    if(job!==task||job.stop||savedAccount()?.id!==job.id)throw Error('Lecture interrompue. Historique précédent conservé.');
+    if((job.lookup?job.token!==serial:job!==task)||job.stop||savedAccount()?.id!==job.id)throw Error('Lecture interrompue. Historique précédent conservé.');
   }
   async function loadPage(path,job){
     checkJob(job);
@@ -203,9 +263,14 @@
     if(!confirm('Le compte Amazon connecté correspond-il à '+accountLabel(a)+' ? '+(full?'Lecture des commandes et avis Vine sur 180 jours. Laisse cet onglet ouvert.':'Lecture de la page Mon compte Vine.')))return;
     const job=task={id:a.id};notice='Lecture de Mon compte…';showVersion();
     try{
-      const rate=parseRate(await loadPage('/vine/account',job));checkJob(job);
+      const live=location.pathname.endsWith('/vine/account');
+      let rate=live?parseRate(document):null;
+      for(let i=0;live&&rate==null&&i<6;i++){
+        await new Promise(done=>setTimeout(done,500));checkJob(job);rate=parseRate(document);
+      }
+      if(rate==null)rate=parseRate(await loadPage('/vine/account',job));checkJob(job);
       if(rate!=null)update57(a,{rate,rateAt:Date.now(),source:'Amazon'});
-      notice=rate==null?'Taux non reconnu. Utilise « Saisir le taux ».':'Taux Amazon relevé.';
+      notice=rate==null?'Taux non identifié. Ouvre « Voir Amazon », puis « Lire le taux » sur la page du compte. Valeur précédente conservée.':'Taux Amazon relevé.';
       if(full){
         const orders=await collect(job,false);
         if(!orders.length)throw Error('Aucune commande reconnue dans la période.');
@@ -228,7 +293,7 @@
     const a=savedAccount(),data=a?read57(a):{},end=today(),[from3,from180]=windows(end);
     const target=end<'2027-01-06'?60:80,rows=data.rows||[],lock=onVine?'':unlocked()?'Livraison confirmée':'Envoi verrouillé';
     const done=a?Object.keys(recent(a)).length:0;
-    const token=JSON.stringify([a,end,lock,done,data.at,data.rateAt,data.warn,notice,expanded,collapsed,!!task]);
+    const token=JSON.stringify([a,end,lock,done,data.at,data.rateAt,data.warn,notice,expanded,collapsed,!!task,choices?[choices.key, ...choices.found]:null]);
     if(host.dataset.msg===token)return;
     host.dataset.msg=token;
     const root=host.shadowRoot;
@@ -249,7 +314,7 @@
     root.innerHTML=`<style>
     *{box-sizing:border-box}main{font:13px/1.4 Arial,sans-serif;background:#102237;color:#f4f8fc;width:min(385px,calc(100vw - 14px));max-height:${onVine?'78':'40'}vh;overflow:auto;border:1px solid #43748b;border-radius:13px;padding:10px;box-shadow:0 6px 24px #0004}
     header{display:flex;align-items:center;gap:6px;flex-wrap:wrap}strong{margin-right:auto}button,a{display:inline-block;background:#25425a;color:white;font:600 12px Arial;padding:7px;border-radius:7px;border:0;cursor:pointer;text-decoration:none;margin:3px 2px}button:hover,a:hover{background:#38607e}button:disabled{opacity:.55}button.primary{background:#93eed7;color:#102237}section{border-top:1px solid #426075;margin-top:8px;padding-top:7px}small{color:#c1d5e5;font-size:11px}.red{color:#ff9999}.amber{color:#ffdc94}.green{color:#86f1cf}progress{width:100%;height:7px;accent-color:#73e8c9;display:block;margin:5px 0}article{background:#482a32;color:#ffdcda;padding:6px 8px;border-radius:7px;font-size:12px;margin:6px 0}p{margin:5px 0}b{font-size:14px}
-    </style><main><header><strong>Vine · V5.8.1 · ${esc(a?accountLabel(a)||a.id:'Sans compte')}</strong><span id="top"></span></header>
+    </style><main><header><strong>Vine · V5.8.2 · ${esc(a?accountLabel(a)||a.id:'Sans compte')}</strong><span id="top"></span></header>
     <div>${color(official,tone(data.rate))} · ${target===60?'60 % → 80 % le 06/01/27':'Minimum 80 %'} · Gold 90 %</div>
     ${lock?color(lock,unlocked()?'green':'amber'):''}
     <article>${warning}${data.warn?'<br><b>⚠ Avertissement déclaré le '+esc(data.warn)+'</b>':''}</article>
@@ -269,12 +334,19 @@
     }
     if(collapsed){
       root.querySelector('main').style.width='auto';root.querySelector('main').replaceChildren();
-      const b=document.createElement('button');b.textContent='V5.8.1 · '+(lock||official)+' ▾';b.onclick=()=>{collapsed=false;showVersion()};root.querySelector('main').appendChild(b);return;
+      const b=document.createElement('button');b.textContent='V5.8.2 · '+(lock||official)+' ▾';b.onclick=()=>{collapsed=false;showVersion()};root.querySelector('main').appendChild(b);return;
     }
     btn('top','−',()=>{collapsed=true;showVersion()});
     if(!validConfig(API_URL,API_TOKEN))btn('actions','Importer les réglages privés',importConfig,true);
     btn('actions',a?'Compte':'Choisir mon compte',chooseAccount,!a,!!task);
     if(!onVine&&a)btn('actions','Vérifier la livraison',()=>verify(false),true);
+    if(!onVine&&choices&&choices.key===scope()&&!order()){
+      const list=choices;
+      for(const [id,date] of list.found)btn('actions','Vérifier le '+date.split('-').reverse().join('/')+' · '+id,()=>{
+        if(busy||choices!==list||list.key!==scope()||order())return;
+        manual=id;resolvedFor=list.key;void verify(false);
+      });
+    }
     if(a)btn('actions',expanded?'Réduire':'Statistiques',()=>{expanded=!expanded;showVersion()});
     if(!expanded||!a)return;
     const link=document.createElement('a');link.href='/vine/account';link.target='_blank';link.rel='noopener';link.textContent='Voir Amazon ↗';root.getElementById('source').appendChild(link);
@@ -309,7 +381,7 @@
     const p=new URL(location.href).searchParams;
     const ids=[...p.getAll('orderId'),...p.getAll('orderID'),...p.getAll('orderNumber'),item?.orderId,item?.orderNumber,item?.amazonOrderId].filter(Boolean).map(x=>String(x).trim());
 
-    if(!ids.length)return manual;
+    if(!ids.length)return resolvedFor===scope()?manual:'';
     // Les identifiants explicites priment sur un ancien import.
     return ids.every(x=>orderPattern.test(x)&&x===ids[0])?ids[0]:'conflit';
   }
@@ -327,7 +399,7 @@
     if(!doc.body.textContent.includes(id))return false;
     const parcels=new Set();
     for(const a of doc.querySelectorAll('a[href]')){
-      const m=a.getAttribute('href').match(/\/(?:dp|gp\/product)\/([a-z0-9]{10})(?:[/?#]|$)/i);
+      const m=a.getAttribute('href').match(/\/(?:dp|gp\/(?:product|aw\/d))\/([a-z0-9]{10})(?:[/?#]|$)/i);
       if(m?.[1].toUpperCase()!==asin)continue;
       const parcel=a.closest('.shipment,.shipment-box,[data-component="shipment"],[data-component="shipmentContainer"],[data-shipment-id]');
       if(parcel)parcels.add(parcel);else if(a.closest('[data-component=orderItem],.shipment-item'))return false;
@@ -360,13 +432,20 @@
     background=background===true;
     if(busy)return false;
     checked='';
-    const ticket=++serial;
+    const ticket=++serial;choices=null;
     proof='';
-    if(!order()){
-      const suggestion=autoOrder(getAsin());
-      if(background)return false;
-      manual=(prompt('Vérifie le numéro exact de la commande Vine de cet article. Une suggestion peut venir de ton historique.',suggestion)||'').trim();
-      if(!orderPattern.test(manual))manual='';
+    if(!order()&&savedAccount()&&getAsin()&&isTrustedReviewPage()){
+      const startScope=scope();
+      busy=true;attempted=startScope;state='Recherche dans les commandes Vine…';paint();
+      try{
+        const id=await findOrder(savedAccount(),getAsin(),ticket,background?6:20);
+        if(ticket!==serial||scope()!==startScope)return false;
+        if(!order()){
+          if(!id){state=choices?'Choisis la commande dans le bandeau Vine':'Commande non identifiée · repars de la ligne Avis Vine ou relance Vérifier';return false;}
+          manual=id;resolvedFor=startScope;
+        }
+      }catch{if(ticket===serial)state='Commandes Vine inaccessibles · vérifie la connexion';return false;}
+      finally{busy=false;paint();}
     }
     const key=context(), id=order(), asin=getAsin();
     if(!key){state='Compte, ASIN ou commande à vérifier';paint();return;}
@@ -387,7 +466,7 @@
   }
   function checkOnOpen(){
     if(onVine||busy||document.visibilityState==='hidden')return;
-    const k=context();
+    const k=context()||(!order()&&savedAccount()&&getAsin()&&isTrustedReviewPage()?scope():'');
     if(k&&k!==attempted)void verify(true);
   }
   async function beforeNotes(acc,item){
@@ -424,7 +503,7 @@
   function addGuard(box){
     const row=document.createElement('div'), label=document.createElement('span');
     label.id='oh-lock';row.append(label,button('Vérifier',verify));
-    row.append(button('N°',()=>{manual='';proof='';verify();}));
+    row.append(button('Rechercher',()=>{if(busy)return;manual='';proof='';verify();}));
     row.append(button('Commande ↗',()=>{const id=order();window.open(orderPattern.test(id)?'/gp/your-account/order-details?orderID='+id:'/vine/orders','_blank','noopener');}));
     box.prepend(row);paint();setTimeout(checkOnOpen,150);
   }
@@ -450,7 +529,7 @@
   if(!onVine)for(const name of ['keydown','click','submit','pointerdown','mousedown','touchstart'])window.addEventListener(name,intercept,{capture:true,passive:false});
   window.addEventListener('pagehide',()=>{checked=attempted=proof='';serial++;if(task){task.stop=true;task.controller?.abort();}});
   setInterval(paint,15000);
-  GM_registerMenuCommand('OrderHistory V5.8.1 • Afficher le bandeau',()=>{collapsed=false;expanded=true;showVersion();});
+  GM_registerMenuCommand('OrderHistory V5.8.2 • Afficher le bandeau',()=>{collapsed=false;expanded=true;showVersion();});
 
   function esc(s) { return String(s ?? '').replace(/[&<>'"]/g, c => ({'&':'&amp;','<':'&lt;','>':'&gt;',"'":'&#39;','"':'&quot;'}[c])); }
   function norm(s) { return String(s ?? '').replace(/\r\n/g,'\n').trim(); }
@@ -555,11 +634,11 @@
   function renderFull(acc,asin,item) {
     panelExpanded=true; currentItem=item||null; const box=ensurePanel(); box.innerHTML='';
     box.style.cssText+=';width:min(410px,calc(100vw - 16px));max-height:56vh;overflow:auto;padding:11px;';
-    if(!item){box.innerHTML=`<b>OrderHistory Sync V5.8.1 🛡️ SAFE CONSERVATIVE</b><br>📱 ${esc(accountLabel(acc))}<br>🔎 ${esc(asin)}<br><span style="color:#ff9f9f">Fiche introuvable.</span><br>`;box.appendChild(button('🔄 Actualiser',()=>refresh({forceServer:true})));box.appendChild(button('➖ Réduire',()=>renderCompact(acc,asin,null)));addGuard(box);return;}
+    if(!item){box.innerHTML=`<b>OrderHistory Sync V5.8.2 🛡️ SAFE CONSERVATIVE</b><br>📱 ${esc(accountLabel(acc))}<br>🔎 ${esc(asin)}<br><span style="color:#ff9f9f">Fiche introuvable.</span><br>`;box.appendChild(button('🔄 Actualiser',()=>refresh({forceServer:true})));box.appendChild(button('➖ Réduire',()=>renderCompact(acc,asin,null)));addGuard(box);return;}
     const status=String(item.status||'WAIT_NOTES').toUpperCase();
     const title=item.title?esc(item.title):'<i>vide</i>', body=item.body?esc(item.body).slice(0,900):'<i>pas encore généré</i>';
     const notes=item.experienceNotes?esc(item.experienceNotes).slice(0,450):'<i>à renseigner</i>';
-    box.innerHTML=`<b>OrderHistory Sync V5.8.1 🛡️ SAFE CONSERVATIVE</b><br>📱 ${esc(accountLabel(acc))}<br>🔎 <b>${esc(item.asin||asin)}</b> · ${esc(status)}<br>`+
+    box.innerHTML=`<b>OrderHistory Sync V5.8.2 🛡️ SAFE CONSERVATIVE</b><br>📱 ${esc(accountLabel(acc))}<br>🔎 <b>${esc(item.asin||asin)}</b> · ${esc(status)}<br>`+
       `<div style="margin-top:6px;color:#ccc">${esc(item.productName||'')}</div>`+
       `<div style="margin-top:8px"><b>Expérience :</b> ${item.experienceStars?esc(item.experienceStars)+' ⭐':'—'}<br><span style="color:#ccc">${notes}</span></div>`+
       (status==='WAIT_GPT'?'<div style="margin-top:8px;color:#ffdb7d"><b>⏳ GPT-4o-mini…</b> Mise à jour automatique.</div>':'')+
@@ -664,6 +743,7 @@
       if(r!=null)notice='Taux visible sur cette page : '+pct(r)+'. Clique sur Lire le taux pour l’enregistrer.';
     }
   showVersion();if(onVine){window.addEventListener('focus',showVersion);return;}
+  setTimeout(checkOnOpen,350);
   setTimeout(()=>refresh({forceServer:false}),80);
   setTimeout(()=>{if(!getAsin())refresh({forceServer:false});},700);
   document.addEventListener('visibilitychange',()=>{if(document.visibilityState==='visible')refresh({forceServer:false});}); 
