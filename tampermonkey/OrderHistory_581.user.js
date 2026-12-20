@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         Amazon OrderHistory Sync – V5.8.1 SAFE CONSERVATIVE
 // @namespace    amazon-orderhistory-sync
-// @version      5.8.3
+// @version      5.8.4
 // @description  Mode conservateur : cache local, Fill uniquement sur clic explicite, contrôles stricts, aucune soumission/navigation automatique, aucune tentative de camouflage.
 // @match        https://www.amazon.fr/review/create-review*
 // @match        https://www.amazon.fr/*/review/create-review*
@@ -340,7 +340,7 @@
     }
     const a=savedAccount(),data=a?read57(a):{},end=today(),[from3,from180]=windows(end);
     const ready=!onVine&&!!checked&&checked===context()&&Date.now()<checkedUntil&&!unlocked();
-    const target=end<'2027-01-06'?60:80,rows=data.rows||[],lock=onVine?'':unlocked()?'Avis débloqué · livraison et test confirmés':!a?'Choisis un compte':!getAsin()?'Avis bloqué · article non identifié':ready?'Amazon indique « Livré » · confirme la réception et le test':'Avis bloqué · '+state;
+    const target=end<'2027-01-06'?60:80,rows=data.rows||[],lock=onVine?'':unlocked()?'Avis débloqué · livraison et test confirmés':!a?'Choisis un compte':!getAsin()?'Avis bloqué · article non identifié':ready?state:'Avis bloqué · '+state;
     const done=a?Object.keys(recent(a)).length:0;
     const token=JSON.stringify([a,end,lock,done,data.at,data.rateAt,data.warn,notice,expanded,collapsed,!!task,busy,ready,choices?[choices.key, ...choices.found]:null]);
     if(host.dataset.msg===token)return;
@@ -363,7 +363,7 @@
     root.innerHTML=`<style>
     *{box-sizing:border-box}main{font:13px/1.4 Arial,sans-serif;background:#102237;color:#f4f8fc;width:min(385px,calc(100vw - 14px));max-height:${onVine?'78':'40'}vh;overflow:auto;border:1px solid #43748b;border-radius:13px;padding:10px;box-shadow:0 6px 24px #0004}
     header{display:flex;align-items:center;gap:6px;flex-wrap:wrap}strong{margin-right:auto}button,a{display:inline-block;background:#25425a;color:white;font:600 12px Arial;padding:7px;border-radius:7px;border:0;cursor:pointer;text-decoration:none;margin:3px 2px}button:hover,a:hover{background:#38607e}button:disabled{opacity:.55}button.primary{background:#93eed7;color:#102237}section{border-top:1px solid #426075;margin-top:8px;padding-top:7px}small{color:#c1d5e5;font-size:11px}.red{color:#ff9999}.amber{color:#ffdc94}.green{color:#86f1cf}progress{width:100%;height:7px;accent-color:#73e8c9;display:block;margin:5px 0}article{background:#482a32;color:#ffdcda;padding:6px 8px;border-radius:7px;font-size:12px;margin:6px 0}p{margin:5px 0}b{font-size:14px}
-    </style><main><header><strong>Vine · V5.8.3 · ${esc(a?accountLabel(a)||a.id:'Sans compte')}</strong><span id="top"></span></header>
+    </style><main><header><strong>Vine · V5.8.4 · ${esc(a?accountLabel(a)||a.id:'Sans compte')}</strong><span id="top"></span></header>
     <div>${color(official,tone(data.rate))} · ${target===60?'60 % → 80 % le 06/01/27':'Minimum 80 %'} · Gold 90 %</div>
     ${lock?color(lock,unlocked()?'green':'amber'):''}
     <article>${warning}${data.warn?'<br><b>⚠ Avertissement déclaré le '+esc(data.warn)+'</b>':''}</article>
@@ -383,7 +383,7 @@
     }
     if(collapsed){
       root.querySelector('main').style.width='auto';root.querySelector('main').replaceChildren();
-      const b=document.createElement('button');b.textContent='V5.8.3 · '+(lock||official)+' ▾';b.onclick=()=>{collapsed=false;showVersion()};root.querySelector('main').appendChild(b);return;
+      const b=document.createElement('button');b.textContent='V5.8.4 · '+(lock||official)+' ▾';b.onclick=()=>{collapsed=false;showVersion()};root.querySelector('main').appendChild(b);return;
     }
     btn('top','−',()=>{collapsed=true;showVersion()});
     if(!validConfig(API_URL,API_TOKEN))btn('actions','Importer les réglages privés',importConfig,true);
@@ -449,22 +449,76 @@
     return JSON.stringify([a.id,asin,id,location.href]);
   }
   function unlocked(){return !!proof && Date.now()<expires && proof===context();}
+  function mobileDelivery(doc,asin,id,info){
+    const fail=reason=>{info.reason=reason;return false;};
+    const ids=new Set(doc.body.textContent.match(/\d{3}-\d{7}-\d{7}/g)||[]);
+    if(ids.size!==1||!ids.has(id))return fail('Plusieurs commandes dans le détail Amazon');
+    const products=new Map();
+    for(const n of doc.querySelectorAll('a[href],[data-asin],[data-href],[data-url],input[name="asin" i]')){
+      if(n.closest('nav,footer,header,[data-component*="recommend" i],.a-carousel-container'))continue;
+      const codes=new Set();
+      const raw=n.getAttribute('data-asin')|| (n.matches('input')?n.getAttribute('value'):'');
+      if(raw&&/^[a-z0-9]{10}$/i.test(raw))codes.add(raw.toUpperCase());
+      for(const attr of ['href','data-href','data-url']){
+        const path=n.getAttribute(attr);if(!path)continue;
+        try{
+          const u=new URL(path,location.origin);
+          if(u.origin!==location.origin)continue;
+          const m=decodeURIComponent(u.pathname).match(/\/(?:dp|gp\/(?:product|aw\/d)|exec\/obidos\/ASIN)\/([a-z0-9]{10})(?:\/|$)/i);
+          if(m)codes.add(m[1].toUpperCase());
+          if(/\/(?:review\/create-review|gp\/product|gp\/aw\/d|product-reviews|gp\/buyagain)\b/i.test(u.pathname))
+            for(const [k,v] of u.searchParams)if(/^asin$/i.test(k)&&/^[a-z0-9]{10}$/i.test(v))codes.add(v.toUpperCase());
+        }catch{}
+      }
+      if(codes.size)products.set(n,codes);
+    }
+    const refs=[...products].filter(([,codes])=>codes.has(asin)).map(([n])=>n);
+    if(!refs.length)return fail('Référence produit absente du détail Amazon');
+    const markers=[...doc.querySelectorAll('h1,h2,h3,h4,h5,h6,strong,b,span,p,div,section,summary,li,td,[role="heading"]')].filter(n=>{
+      const t=clean(n.textContent);
+      return t.length<=85&&validMarker(t);
+    });
+    const dates=markers.filter(n=>!markers.some(x=>x!==n&&n.contains(x)));
+    if(!dates.length)return fail('Aucune date de livraison confirmée dans le détail mobile');
+    const matches=new Set(),linked=new Set();
+    for(const ref of refs){
+      for(let box=ref.parentElement;box&&box!==doc.body;box=box.parentElement){
+        const t=fold(box.textContent);
+        if(t.length>5000||/recapitulatif de commande|autres articles a decouvrir|recommandations pour vous/.test(t))break;
+        const labels=dates.filter(x=>box.contains(x));
+        if(!labels.length)continue;
+        if(labels.length!==1)return fail('Plusieurs dates de livraison dans le même bloc');
+        if(!/suiv(?:ez|re) (?:le|votre) colis|masquer les details|afficher votre article|ecrire un commentaire sur le produit/.test(t))continue;
+        if([...products].some(([n,codes])=>box.contains(n)&&(codes.size!==1||!codes.has(asin))))return fail('Plusieurs articles dans le même bloc mobile');
+        if(/annule|rembourse|retour a l.expediteur|echec|non livr|pas (?:encore )?livr|en cours de livraison|not delivered|out for delivery|livraison (?:prevue|estimee)|arrive (?:le|demain|aujourd)|en transit|retarde|expedie le/.test(t))return fail('Statuts contradictoires dans le détail mobile');
+        if((t.match(/suiv(?:ez|re) (?:le|votre) colis/g)||[]).length>1)return fail('Plusieurs suivis de colis dans ce bloc');
+        matches.add(labels[0]);linked.add(ref);break;
+      }
+    }
+    if(matches.size!==1)return fail('Date et référence produit non reliées à un colis unique');
+    if(dates.length>1||linked.size!==refs.length)return fail('Plusieurs colis sur la page mobile · association incertaine');
+    info.label=clean([...matches][0].textContent);
+    return true;
+  }
   function delivered(html,asin,id,info={}){
     const doc=new DOMParser().parseFromString(html,'text/html');
     doc.querySelectorAll('script,style,template,noscript,[hidden],[aria-hidden=true]').forEach(n=>n.remove());
     if(!doc.body.textContent.includes(id)){info.reason='Numéro absent du détail Amazon';return false;}
-    const parcels=new Set();
+    const parcels=new Set();let unmapped=false;
     for(const a of doc.querySelectorAll('a[href]')){
       const m=a.getAttribute('href').match(/\/(?:dp|gp\/(?:product|aw\/d))\/([a-z0-9]{10})(?:[/?#]|$)/i);
       if(m?.[1].toUpperCase()!==asin)continue;
       const parcel=a.closest('.shipment,.shipment-box,[data-component="shipment"],[data-component="shipmentContainer"],[data-shipment-id]');
-      if(parcel)parcels.add(parcel);else if(a.closest('[data-component=orderItem],.shipment-item'))return false;
+      if(parcel)parcels.add(parcel);else if(a.closest('[data-component=orderItem],.shipment-item'))unmapped=true;
     }
-    if(parcels.size!==1){info.reason=parcels.size?'Article associé à plusieurs colis':'Colis de cet article non identifié';return false;}
+    if(!parcels.size)return mobileDelivery(doc,asin,id,info);
+    if(unmapped||parcels.size>1){info.reason='Article associé à plusieurs colis';return false;}
     if(/annule|rembourse|retour a l.expediteur|echec de livraison|non livr|pas (?:encore )?livr|en cours de livraison|not delivered|out for delivery|livraison prevue/.test(fold([...parcels][0].textContent)))return false;
     info.reason='Statut de livraison non reconnu dans le colis';
     const labels=[...[...parcels][0].querySelectorAll('.delivery-box__primary-text,.shipment-status,.delivery-status,[data-component="shipmentStatus"],.delivery-box__primary-text--large')];
-    return labels.length>0 && labels.every(n=>validMarker(n.textContent));
+    if(!labels.length)return mobileDelivery(doc,asin,id,info);
+    if(!labels.every(n=>validMarker(n.textContent)))return false;
+    info.label=clean(labels[0].textContent);return true;
   }
   function validMarker(raw){
     const t=fold(raw).replace(/[.!]$/,'').replace(/^(livree?s?)\s*[:–-]\s*/, '$1 ');
@@ -514,7 +568,7 @@
       const info={},ok=delivered(await r.text(),asin,id,info);
       if(ticket!==serial||key!==context())return;
       if(ok){
-        checked=key;checkedUntil=Date.now()+600000;state='Livré selon Amazon · réception et test à confirmer';
+        checked=key;checkedUntil=Date.now()+600000;state='Amazon · '+info.label+' · réception et test à confirmer';
         if(!background)acceptDelivery();
       }else state=info.reason||'Livraison non confirmée par Amazon';
     }catch{if(ticket===serial)state='Commande inaccessible ou session expirée';}
@@ -587,7 +641,7 @@
   if(!onVine)for(const name of ['keydown','click','submit','pointerdown','mousedown','touchstart'])window.addEventListener(name,intercept,{capture:true,passive:false});
   window.addEventListener('pagehide',()=>{checked=attempted=proof='';serial++;if(task){task.stop=true;task.controller?.abort();}});
   setInterval(paint,15000);
-  GM_registerMenuCommand('OrderHistory V5.8.3 • Afficher le bandeau',()=>{collapsed=false;expanded=true;showVersion();});
+  GM_registerMenuCommand('OrderHistory V5.8.4 • Afficher le bandeau',()=>{collapsed=false;expanded=true;showVersion();});
 
   function esc(s) { return String(s ?? '').replace(/[&<>'"]/g, c => ({'&':'&amp;','<':'&lt;','>':'&gt;',"'":'&#39;','"':'&quot;'}[c])); }
   function norm(s) { return String(s ?? '').replace(/\r\n/g,'\n').trim(); }
@@ -692,11 +746,11 @@
   function renderFull(acc,asin,item) {
     panelExpanded=true; currentItem=item||null; const box=ensurePanel(); box.innerHTML='';
     box.style.cssText+=';width:min(410px,calc(100vw - 16px));max-height:56vh;overflow:auto;padding:11px;';
-    if(!item){box.innerHTML=`<b>OrderHistory Sync V5.8.3 🛡️ SAFE CONSERVATIVE</b><br>📱 ${esc(accountLabel(acc))}<br>🔎 ${esc(asin)}<br><span style="color:#ff9f9f">Fiche introuvable.</span><br>`;box.appendChild(button('🔄 Actualiser',()=>refresh({forceServer:true})));box.appendChild(button('➖ Réduire',()=>renderCompact(acc,asin,null)));addGuard(box);return;}
+    if(!item){box.innerHTML=`<b>OrderHistory Sync V5.8.4 🛡️ SAFE CONSERVATIVE</b><br>📱 ${esc(accountLabel(acc))}<br>🔎 ${esc(asin)}<br><span style="color:#ff9f9f">Fiche introuvable.</span><br>`;box.appendChild(button('🔄 Actualiser',()=>refresh({forceServer:true})));box.appendChild(button('➖ Réduire',()=>renderCompact(acc,asin,null)));addGuard(box);return;}
     const status=String(item.status||'WAIT_NOTES').toUpperCase();
     const title=item.title?esc(item.title):'<i>vide</i>', body=item.body?esc(item.body).slice(0,900):'<i>pas encore généré</i>';
     const notes=item.experienceNotes?esc(item.experienceNotes).slice(0,450):'<i>à renseigner</i>';
-    box.innerHTML=`<b>OrderHistory Sync V5.8.3 🛡️ SAFE CONSERVATIVE</b><br>📱 ${esc(accountLabel(acc))}<br>🔎 <b>${esc(item.asin||asin)}</b> · ${esc(status)}<br>`+
+    box.innerHTML=`<b>OrderHistory Sync V5.8.4 🛡️ SAFE CONSERVATIVE</b><br>📱 ${esc(accountLabel(acc))}<br>🔎 <b>${esc(item.asin||asin)}</b> · ${esc(status)}<br>`+
       `<div style="margin-top:6px;color:#ccc">${esc(item.productName||'')}</div>`+
       `<div style="margin-top:8px"><b>Expérience :</b> ${item.experienceStars?esc(item.experienceStars)+' ⭐':'—'}<br><span style="color:#ccc">${notes}</span></div>`+
       (status==='WAIT_GPT'?'<div style="margin-top:8px;color:#ffdb7d"><b>⏳ GPT-4o-mini…</b> Mise à jour automatique.</div>':'')+
