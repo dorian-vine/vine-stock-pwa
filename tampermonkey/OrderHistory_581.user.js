@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         Amazon OrderHistory Sync – V5.8.1 SAFE CONSERVATIVE
 // @namespace    amazon-orderhistory-sync
-// @version      5.8.4
+// @version      5.8.5
 // @description  Mode conservateur : cache local, Fill uniquement sur clic explicite, contrôles stricts, aucune soumission/navigation automatique, aucune tentative de camouflage.
 // @match        https://www.amazon.fr/review/create-review*
 // @match        https://www.amazon.fr/*/review/create-review*
@@ -140,7 +140,8 @@
     }
     if(!products.size)for(const x of text.match(/\bB0[A-Z0-9]{8}\b/g)||[])products.add(x);
     const ids=new Set((links+' '+text+' '+(row.getAttribute?.('data-order-id')||'')).match(/\b\d{3}-\d{7}-\d{7}\b/g)||[]);
-    const date=dateOf(row.querySelector('[class*="--date"],[class*="order-date"]')?.textContent)||dateOf(text);
+    const explicitDate=fold(text).match(/date de (?:la )?commande\s*:?\s*(\d{1,2}\/\d{1,2}\/\d{2,4})/);
+    const date=dateOf(explicitDate?.[1]||'')||dateOf(row.querySelector('[class*="--date"],[class*="order-date"]')?.textContent)||dateOf(text);
     return {asin:products.size===1?[...products][0]:'',id:ids.size===1?[...ids][0]:'',date};
   }
   if(onVine&&location.pathname.includes('/vine/vine-reviews'))document.addEventListener('click',e=>{
@@ -153,6 +154,14 @@
       if(n.matches('tr,.vvp-reviews-table--row'))break;
     }
   },true);
+  let dateHint=null;
+  function pendingDelivery(){
+    const a=savedAccount(),asin=getAsin();
+    const click=a&&GM_getValue('oh_click_'+a.id,{});
+    const recent=click&&click.asin===asin&&Date.now()-click.at>=0&&Date.now()-click.at<300000&&(!click.id||!order()||click.id===order());
+    const date=recent?click.date:dateHint?.key===scope()&&dateHint.id===order()?dateHint.date:'';
+    return 'Livraison non confirmée'+(date===today()?' · Commandé aujourd’hui':'');
+  }
   async function findOrder(a,asin,token,limit){
     const click=GM_getValue('oh_click_'+a.id,{});
     const hint=click.asin===asin&&Date.now()-click.at<300000?click:null;
@@ -166,6 +175,10 @@
       const doc=await loadPage(url.href,job);
       const rows=readRows(doc);
       if(!rows.length)break;
+      for(const row of rows)if(row.asin===asin&&row.date&&(!hint||hint.date===row.date)){
+        if(dateHint&&dateHint.date!==row.date)dateHint.date='';
+        else dateHint={key:originScope,date:row.date,id:row.id||''};
+      }
       for(const x of rows){
         if(x.asin!==asin||!orderPattern.test(x.id)||!x.date)continue;
         if(hint&&(hint.date!==x.date||hint.id&&hint.id!==x.id))continue;
@@ -340,7 +353,7 @@
     }
     const a=savedAccount(),data=a?read57(a):{},end=today(),[from3,from180]=windows(end);
     const ready=!onVine&&!!checked&&checked===context()&&Date.now()<checkedUntil&&!unlocked();
-    const target=end<'2027-01-06'?60:80,rows=data.rows||[],lock=onVine?'':unlocked()?'Avis débloqué · livraison et test confirmés':!a?'Choisis un compte':!getAsin()?'Avis bloqué · article non identifié':ready?state:'Avis bloqué · '+state;
+    const target=end<'2027-01-06'?60:80,rows=data.rows||[],lock=onVine?'':unlocked()?'Avis débloqué · livraison et test confirmés':!a?'Choisis un compte':!getAsin()?'Avis bloqué · article non identifié':ready?state:'Avis bloqué · '+(busy?state:pendingDelivery()+(state==='Numéro de commande introuvable'||state==='Livraison non confirmée par Amazon'?'':' · '+state));
     const done=a?Object.keys(recent(a)).length:0;
     const token=JSON.stringify([a,end,lock,done,data.at,data.rateAt,data.warn,notice,expanded,collapsed,!!task,busy,ready,choices?[choices.key, ...choices.found]:null]);
     if(host.dataset.msg===token)return;
@@ -363,7 +376,7 @@
     root.innerHTML=`<style>
     *{box-sizing:border-box}main{font:13px/1.4 Arial,sans-serif;background:#102237;color:#f4f8fc;width:min(385px,calc(100vw - 14px));max-height:${onVine?'78':'40'}vh;overflow:auto;border:1px solid #43748b;border-radius:13px;padding:10px;box-shadow:0 6px 24px #0004}
     header{display:flex;align-items:center;gap:6px;flex-wrap:wrap}strong{margin-right:auto}button,a{display:inline-block;background:#25425a;color:white;font:600 12px Arial;padding:7px;border-radius:7px;border:0;cursor:pointer;text-decoration:none;margin:3px 2px}button:hover,a:hover{background:#38607e}button:disabled{opacity:.55}button.primary{background:#93eed7;color:#102237}section{border-top:1px solid #426075;margin-top:8px;padding-top:7px}small{color:#c1d5e5;font-size:11px}.red{color:#ff9999}.amber{color:#ffdc94}.green{color:#86f1cf}progress{width:100%;height:7px;accent-color:#73e8c9;display:block;margin:5px 0}article{background:#482a32;color:#ffdcda;padding:6px 8px;border-radius:7px;font-size:12px;margin:6px 0}p{margin:5px 0}b{font-size:14px}
-    </style><main><header><strong>Vine · V5.8.4 · ${esc(a?accountLabel(a)||a.id:'Sans compte')}</strong><span id="top"></span></header>
+    </style><main><header><strong>Vine · V5.8.5 · ${esc(a?accountLabel(a)||a.id:'Sans compte')}</strong><span id="top"></span></header>
     <div>${color(official,tone(data.rate))} · ${target===60?'60 % → 80 % le 06/01/27':'Minimum 80 %'} · Gold 90 %</div>
     ${lock?color(lock,unlocked()?'green':'amber'):''}
     <article>${warning}${data.warn?'<br><b>⚠ Avertissement déclaré le '+esc(data.warn)+'</b>':''}</article>
@@ -383,7 +396,7 @@
     }
     if(collapsed){
       root.querySelector('main').style.width='auto';root.querySelector('main').replaceChildren();
-      const b=document.createElement('button');b.textContent='V5.8.4 · '+(lock||official)+' ▾';b.onclick=()=>{collapsed=false;showVersion()};root.querySelector('main').appendChild(b);return;
+      const b=document.createElement('button');b.textContent='V5.8.5 · '+(lock||official)+' ▾';b.onclick=()=>{collapsed=false;showVersion()};root.querySelector('main').appendChild(b);return;
     }
     btn('top','−',()=>{collapsed=true;showVersion()});
     if(!validConfig(API_URL,API_TOKEN))btn('actions','Importer les réglages privés',importConfig,true);
@@ -543,7 +556,7 @@
     background=background===true;
     if(busy)return false;
     checked='';
-    const ticket=++serial;choices=null;
+    const ticket=++serial;choices=null;dateHint=null;
     proof='';
     if(!order()&&savedAccount()&&getAsin()&&isTrustedReviewPage()){
       const startScope=scope();
@@ -552,7 +565,7 @@
         const id=await findOrder(savedAccount(),getAsin(),ticket,background?6:20);
         if(ticket!==serial||scope()!==startScope)return false;
         if(!order()){
-          if(!id){state=choices?'Choisis la commande dans le bandeau Vine':'Commande non identifiée · repars de la ligne Avis Vine ou relance Vérifier';return false;}
+          if(!id){state=choices?'Choisis la commande dans le bandeau Vine':'Numéro de commande introuvable';return false;}
           manual=id;resolvedFor=startScope;
         }
       }catch{if(ticket===serial)state='Commandes Vine inaccessibles · vérifie la connexion';return false;}
@@ -608,7 +621,7 @@
     const label=$('#oh-lock');
     if(!label)return;
     const ok=unlocked(), a=savedAccount();
-    const msg=(ok?'🔓 Livraison confirmée':'🔒 '+state)+' · DONE sur 180 j : '+(a?Object.keys(recent(a)).length:'—');
+    const msg=(ok?'🔓 Livraison confirmée':'🔒 '+(state==='Numéro de commande introuvable'?pendingDelivery():state))+' · DONE sur 180 j : '+(a?Object.keys(recent(a)).length:'—');
     if(label.textContent!==msg)label.textContent=msg;
     label.style.color=ok?'#92edac':'#ffd788';
   }
@@ -641,7 +654,7 @@
   if(!onVine)for(const name of ['keydown','click','submit','pointerdown','mousedown','touchstart'])window.addEventListener(name,intercept,{capture:true,passive:false});
   window.addEventListener('pagehide',()=>{checked=attempted=proof='';serial++;if(task){task.stop=true;task.controller?.abort();}});
   setInterval(paint,15000);
-  GM_registerMenuCommand('OrderHistory V5.8.4 • Afficher le bandeau',()=>{collapsed=false;expanded=true;showVersion();});
+  GM_registerMenuCommand('OrderHistory V5.8.5 • Afficher le bandeau',()=>{collapsed=false;expanded=true;showVersion();});
 
   function esc(s) { return String(s ?? '').replace(/[&<>'"]/g, c => ({'&':'&amp;','<':'&lt;','>':'&gt;',"'":'&#39;','"':'&quot;'}[c])); }
   function norm(s) { return String(s ?? '').replace(/\r\n/g,'\n').trim(); }
@@ -746,11 +759,11 @@
   function renderFull(acc,asin,item) {
     panelExpanded=true; currentItem=item||null; const box=ensurePanel(); box.innerHTML='';
     box.style.cssText+=';width:min(410px,calc(100vw - 16px));max-height:56vh;overflow:auto;padding:11px;';
-    if(!item){box.innerHTML=`<b>OrderHistory Sync V5.8.4 🛡️ SAFE CONSERVATIVE</b><br>📱 ${esc(accountLabel(acc))}<br>🔎 ${esc(asin)}<br><span style="color:#ff9f9f">Fiche introuvable.</span><br>`;box.appendChild(button('🔄 Actualiser',()=>refresh({forceServer:true})));box.appendChild(button('➖ Réduire',()=>renderCompact(acc,asin,null)));addGuard(box);return;}
+    if(!item){box.innerHTML=`<b>OrderHistory Sync V5.8.5 🛡️ SAFE CONSERVATIVE</b><br>📱 ${esc(accountLabel(acc))}<br>🔎 ${esc(asin)}<br><span style="color:#ff9f9f">Fiche introuvable.</span><br>`;box.appendChild(button('🔄 Actualiser',()=>refresh({forceServer:true})));box.appendChild(button('➖ Réduire',()=>renderCompact(acc,asin,null)));addGuard(box);return;}
     const status=String(item.status||'WAIT_NOTES').toUpperCase();
     const title=item.title?esc(item.title):'<i>vide</i>', body=item.body?esc(item.body).slice(0,900):'<i>pas encore généré</i>';
     const notes=item.experienceNotes?esc(item.experienceNotes).slice(0,450):'<i>à renseigner</i>';
-    box.innerHTML=`<b>OrderHistory Sync V5.8.4 🛡️ SAFE CONSERVATIVE</b><br>📱 ${esc(accountLabel(acc))}<br>🔎 <b>${esc(item.asin||asin)}</b> · ${esc(status)}<br>`+
+    box.innerHTML=`<b>OrderHistory Sync V5.8.5 🛡️ SAFE CONSERVATIVE</b><br>📱 ${esc(accountLabel(acc))}<br>🔎 <b>${esc(item.asin||asin)}</b> · ${esc(status)}<br>`+
       `<div style="margin-top:6px;color:#ccc">${esc(item.productName||'')}</div>`+
       `<div style="margin-top:8px"><b>Expérience :</b> ${item.experienceStars?esc(item.experienceStars)+' ⭐':'—'}<br><span style="color:#ccc">${notes}</span></div>`+
       (status==='WAIT_GPT'?'<div style="margin-top:8px;color:#ffdb7d"><b>⏳ GPT-4o-mini…</b> Mise à jour automatique.</div>':'')+
