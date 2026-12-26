@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         Amazon OrderHistory Sync – V5.8.1 SAFE CONSERVATIVE
 // @namespace    amazon-orderhistory-sync
-// @version      5.8.6
+// @version      5.8.7
 // @description  Mode conservateur : cache local, Fill uniquement sur clic explicite, contrôles stricts, aucune soumission/navigation automatique, aucune tentative de camouflage.
 // @match        https://www.amazon.fr/review/create-review*
 // @match        https://www.amazon.fr/*/review/create-review*
@@ -89,7 +89,7 @@
   const update57=(a,changes)=>GM_setValue(key57(a),{...read57(a),...changes});
   const pct=v=>v==null?'—':v.toLocaleString('fr-FR',{maximumFractionDigits:2})+' %';
   const stamp=t=>new Date(t).toLocaleString('fr-FR',{timeZone:'Europe/Paris',dateStyle:'short',timeStyle:'short'});
-  let task=null,notice='',expanded=onVine,collapsed=false;
+  let task=null,notice='',expanded=onVine,collapsed=true;
   const accountPage=()=>/\/vine\/account\/?$/.test(location.pathname);
   function cardRate(doc){
     // Le titre, la valeur et l'objectif Gold peuvent être dans trois blocs frères.
@@ -375,7 +375,7 @@
     root.innerHTML=`<style>
     *{box-sizing:border-box}main{font:13px/1.4 Arial,sans-serif;background:#102237;color:#f4f8fc;width:min(385px,calc(100vw - 14px));max-height:${onVine?'78':'40'}vh;overflow:auto;border:1px solid #43748b;border-radius:13px;padding:10px;box-shadow:0 6px 24px #0004}
     header{display:flex;align-items:center;gap:6px;flex-wrap:wrap}strong{margin-right:auto}button,a{display:inline-block;background:#25425a;color:white;font:600 12px Arial;padding:7px;border-radius:7px;border:0;cursor:pointer;text-decoration:none;margin:3px 2px}button:hover,a:hover{background:#38607e}button:disabled{opacity:.55}button.primary{background:#93eed7;color:#102237}section{border-top:1px solid #426075;margin-top:8px;padding-top:7px}small{color:#c1d5e5;font-size:11px}.red{color:#ff9999}.amber{color:#ffdc94}.green{color:#86f1cf}progress{width:100%;height:7px;accent-color:#73e8c9;display:block;margin:5px 0}article{background:#482a32;color:#ffdcda;padding:6px 8px;border-radius:7px;font-size:12px;margin:6px 0}p{margin:5px 0}b{font-size:14px}
-    </style><main><header><strong>Vine · V5.8.6 · ${esc(a?accountLabel(a)||a.id:'Sans compte')}</strong><span id="top"></span></header>
+    </style><main><header><strong>Vine · V5.8.7 · ${esc(a?accountLabel(a)||a.id:'Sans compte')}</strong><span id="top"></span></header>
     <div>${color(official,tone(data.rate))} · ${target===60?'60 % → 80 % le 06/01/27':'Minimum 80 %'} · Gold 90 %</div>
     ${lock?color(lock,unlocked()?'green':'amber'):''}
     <article>${warning}${data.warn?'<br><b>⚠ Avertissement déclaré le '+esc(data.warn)+'</b>':''}</article>
@@ -395,7 +395,7 @@
     }
     if(collapsed){
       root.querySelector('main').style.width='auto';root.querySelector('main').replaceChildren();
-      const b=document.createElement('button');b.textContent='V5.8.6 · '+(lock||official)+' ▾';b.onclick=()=>{collapsed=false;showVersion()};root.querySelector('main').appendChild(b);return;
+      const b=document.createElement('button');b.textContent='V5.8.7 · '+(lock||official)+' ▾';b.onclick=()=>{collapsed=false;showVersion()};root.querySelector('main').appendChild(b);return;
     }
     btn('top','−',()=>{collapsed=true;showVersion()});
     if(!validConfig(API_URL,API_TOKEN))btn('actions','Importer les réglages privés',importConfig,true);
@@ -642,7 +642,7 @@
   if(!onVine)for(const name of ['keydown','click','submit','pointerdown','mousedown','touchstart'])window.addEventListener(name,intercept,{capture:true,passive:false});
   window.addEventListener('pagehide',()=>{attempted=proof='';serial++;if(task){task.stop=true;task.controller?.abort();}});
   setInterval(paint,15000);
-  GM_registerMenuCommand('OrderHistory V5.8.6 • Afficher le bandeau',()=>{collapsed=false;expanded=true;showVersion();});
+  GM_registerMenuCommand('OrderHistory V5.8.7 • Afficher le bandeau',()=>{collapsed=false;expanded=true;showVersion();});
 
   function esc(s) { return String(s ?? '').replace(/[&<>'"]/g, c => ({'&':'&amp;','<':'&lt;','>':'&gt;',"'":'&#39;','"':'&quot;'}[c])); }
   function norm(s) { return String(s ?? '').replace(/\r\n/g,'\n').trim(); }
@@ -747,11 +747,11 @@
   function renderFull(acc,asin,item) {
     panelExpanded=true; currentItem=item||null; const box=ensurePanel(); box.innerHTML='';
     box.style.cssText+=';width:min(410px,calc(100vw - 16px));max-height:56vh;overflow:auto;padding:11px;';
-    if(!item){box.innerHTML=`<b>OrderHistory Sync V5.8.6 🛡️ SAFE CONSERVATIVE</b><br>📱 ${esc(accountLabel(acc))}<br>🔎 ${esc(asin)}<br><span style="color:#ff9f9f">Fiche introuvable.</span><br>`;box.appendChild(button('🔄 Actualiser',()=>refresh({forceServer:true})));box.appendChild(button('➖ Réduire',()=>renderCompact(acc,asin,null)));addGuard(box);return;}
+    if(!item){box.innerHTML=`<b>OrderHistory Sync V5.8.7 🛡️ SAFE CONSERVATIVE</b><br>📱 ${esc(accountLabel(acc))}<br>🔎 ${esc(asin)}<br><span style="color:#ff9f9f">Fiche introuvable.</span><br>`;box.appendChild(button('🔄 Actualiser',()=>refresh({forceServer:true})));box.appendChild(button('➖ Réduire',()=>renderCompact(acc,asin,null)));addGuard(box);return;}
     const status=String(item.status||'WAIT_NOTES').toUpperCase();
     const title=item.title?esc(item.title):'<i>vide</i>', body=item.body?esc(item.body).slice(0,900):'<i>pas encore généré</i>';
     const notes=item.experienceNotes?esc(item.experienceNotes).slice(0,450):'<i>à renseigner</i>';
-    box.innerHTML=`<b>OrderHistory Sync V5.8.6 🛡️ SAFE CONSERVATIVE</b><br>📱 ${esc(accountLabel(acc))}<br>🔎 <b>${esc(item.asin||asin)}</b> · ${esc(status)}<br>`+
+    box.innerHTML=`<b>OrderHistory Sync V5.8.7 🛡️ SAFE CONSERVATIVE</b><br>📱 ${esc(accountLabel(acc))}<br>🔎 <b>${esc(item.asin||asin)}</b> · ${esc(status)}<br>`+
       `<div style="margin-top:6px;color:#ccc">${esc(item.productName||'')}</div>`+
       `<div style="margin-top:8px"><b>Expérience :</b> ${item.experienceStars?esc(item.experienceStars)+' ⭐':'—'}<br><span style="color:#ccc">${notes}</span></div>`+
       (status==='WAIT_GPT'?'<div style="margin-top:8px;color:#ffdb7d"><b>⏳ GPT-4o-mini…</b> Mise à jour automatique.</div>':'')+
